@@ -185,7 +185,7 @@ const STR = {
   "versions.unlabeled": { en: "Automatic save {n}", "de-DE": "Automatische Sicherung {n}", "ja-JP": "自動保存 {n}", "zh-CN": "自动保存 {n}" },
   "recall.path": { en: "one file (optional, empty = whole project)", "de-DE": "eine Datei (optional, leer = ganzes Projekt)", "ja-JP": "1 ファイル（任意、空ならプロジェクト全体）", "zh-CN": "单个文件（可选，留空 = 整个项目）" },
 
-  "dash.title": { en: "Your projects, in sync", "de-DE": "Deine Projekte, synchron", "ja-JP": "プロジェクトを同期したまま", "zh-CN": "项目随时同步" },
+  "dash.title": { en: "Your projects", "de-DE": "Deine Projekte", "ja-JP": "プロジェクト", "zh-CN": "你的项目" },
   "dash.sub.one": { en: "1 project · {files} files · {synced} ready", "de-DE": "1 Projekt · {files} Dateien · {synced} bereit", "ja-JP": "1 件のプロジェクト · {files} ファイル · {synced} 件準備完了", "zh-CN": "1 个项目 · {files} 个文件 · {synced} 个就绪" },
   "dash.sub": { en: "{n} projects · {files} files · {synced} ready", "de-DE": "{n} Projekte · {files} Dateien · {synced} bereit", "ja-JP": "{n} 件のプロジェクト · {files} ファイル · {synced} 件準備完了", "zh-CN": "{n} 个项目 · {files} 个文件 · {synced} 个就绪" },
   "dash.subEmpty": { en: "Add your first project folder to start.", "de-DE": "Füge deinen ersten Projektordner hinzu.", "ja-JP": "最初のプロジェクトフォルダーを追加しましょう。", "zh-CN": "添加第一个项目文件夹即可开始。" },
@@ -3270,6 +3270,12 @@ function liveRow(ev) {
   };
 }
 
+// a project's human name for display; the raw id only as a last resort
+function projName(id) {
+  const p = (typeof PROJECTS !== "undefined" && Array.isArray(PROJECTS)) ? PROJECTS.find((x) => x.project_id === id) : null;
+  return (p && p.display_name) || id || "";
+}
+
 function renderLive() {
   const strip = $("presence-strip");
   strip.textContent = "";
@@ -3277,7 +3283,7 @@ function renderLive() {
   strip.hidden = false;
   const label = document.createElement("p");
   label.className = "presence-row";
-  label.innerHTML = `<span class="dim mono">${esc(t("presence.live", { n: LIVE_ROWS.size }))}</span>`;
+  label.innerHTML = `<span class="dim">${esc(t("presence.live", { n: LIVE_ROWS.size }))}</span>`;
   strip.appendChild(label);
   const rows = [...LIVE_ROWS.values()].sort((a, b) => (a.local === b.local ? String(a.editor).localeCompare(String(b.editor)) : a.local ? -1 : 1));
   for (const r of rows) {
@@ -3291,7 +3297,7 @@ function renderLive() {
       `<span><b>${esc(r.editor || r.from)}</b>${r.local ? ` (${esc(t("team.you"))})` : ""}</span>` +
       `<span class="mono">${esc(tc)}</span>` +
       `<span class="dim">${esc(r.action || "")}</span>` +
-      `<span class="mono dim">${esc(r.project)}</span>`;
+      `<span class="dim">${esc(projName(r.project))}</span>`;
     strip.appendChild(li);
   }
 }

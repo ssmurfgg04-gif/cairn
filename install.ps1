@@ -17,9 +17,10 @@
 #      and creates a Desktop shortcut to it
 #   6. Runs the NSIS bundle silently (/S, per-user) so cairn-app.exe lands
 #      beside the engine + tray -- the tray's "Open Console" finds it there
-#   7. Starts the tray for THIS session (no reboot needed to see it)
-#   8. Runs `cairn init` (creates the store; device id is issued at `cairn login`)
-#   9. Starts the daemon hidden (stderr -> <home>/daemon.log) ONLY when no
+#   7. Runs `cairn init` (creates the store; device id is issued at `cairn login`)
+#   8. Runs `cairn start --no-open`: starts the daemon hidden and waits for it
+#   9. Starts the tray for THIS session (after the daemon, so its
+#      supervisor never races the first start). Daemon is started (stderr -> <home>/daemon.log) ONLY when no
 #      daemon already answers on :17778 -- round 27: the installer + tray
 #      supervisor + user's own `cairn daemon` all racing the port produced
 #      "10048 Only one usage of each socket address" in every daemon.log.
@@ -361,7 +362,36 @@ if ($sessionParts -notcontains $InstallDir) {
     $env:Path = "$env:Path;$InstallDir"
 }
 
-# ---- 5. Tray autostart + shortcut + launch (only when the tray installed) ----------
+# ---- 6. First-run init ------------------------------------------------------------
+& $exePath init
+if ($LASTEXITCODE -ne 0) {
+    Fail "cairn init exited $LASTEXITCODE"
+}
+
+# ---- 6b. Start the daemon NOW (round 26: install-and-it-just-works;
+# round 27: ONLY when one is not already up - the 10048 dedup) -----------
+# The tray supervises it from every login onward (supervise.rs: probe ->
+# spawn hidden -> backoff; the daemon itself self-dedups on the bind).
+# CI (CAIRN_INSTALL_NO_LAUNCH=1) skips it.
+if ($env:CAIRN_INSTALL_NO_LAUNCH -ne "1") {
+    # `cairn start` is the single start path (the same one a bare
+    # `cairn` and clone-and-go use): reuse a running daemon, otherwise spawn it
+    # detached and WAIT until the console answers -- no fixed sleeps, and
+    # on failure it prints the tail of daemon.log instead of a silent miss.
+    & $exePath start --no-open --wait 45
+    if ($LASTEXITCODE -ne 0 -and -not (Test-DaemonUp)) {
+        # releases older than `cairn start`: the original hidden launch
+        try {
+            $cairnHome = if ($env:CAIRN_HOME) { $env:CAIRN_HOME } else { Join-Path $env:USERPROFILE ".cairn" }
+            New-Item -ItemType Directory -Force -Path $cairnHome | Out-Null
+            Start-Process -FilePath $exePath -ArgumentList "daemon" -WindowStyle Hidden -RedirectStandardError (Join-Path $cairnHome "daemon.log") | Out-Null
+        } catch { }
+        Write-Host "the daemon did not answer yet -- the tray keeps retrying; 'cairn doctor' explains why" -ForegroundColor Yellow
+    }
+}
+
+# ---- 6c. Tray autostart (AFTER init + daemon: the tray's supervisor
+# would otherwise race a store that does not exist yet) + shortcut + launch (only when the tray installed) ----------
 if ($trayInstalled) {
     # HKCU Run key: per-user autostart, NO admin rights, silent on boot.
     # Idempotent: overwrite with the same value.
@@ -404,34 +434,6 @@ if ($trayInstalled) {
             Write-Host "could not start the tray: $($_.Exception.Message) -- launch it from the shortcut"
         }
     }
-}
-
-# ---- 6. First-run init ------------------------------------------------------------
-& $exePath init
-if ($LASTEXITCODE -ne 0) {
-    Fail "cairn init exited $LASTEXITCODE"
-}
-
-# ---- 6b. Start the daemon NOW (round 26: install-and-it-just-works;
-# round 27: ONLY when one is not already up - the 10048 dedup) -----------
-# The tray supervises it from every login onward (supervise.rs: probe ->
-# spawn hidden -> backoff; the daemon itself self-dedups on the bind).
-# CI (CAIRN_INSTALL_NO_LAUNCH=1) skips it.
-if ($env:CAIRN_INSTALL_NO_LAUNCH -ne "1") {
-    if (Test-DaemonUp) {
-        Write-Host "Cairn daemon already running on :17778 - leaving it alone (single owner)."
-    } else {
-        try {
-            $cairnHome = if ($env:CAIRN_HOME) { $env:CAIRN_HOME } else { Join-Path $env:USERPROFILE ".cairn" }
-            if (-not (Test-Path $cairnHome)) { New-Item -ItemType Directory -Force -Path $cairnHome | Out-Null }
-            $daemonLog = Join-Path $cairnHome "daemon.log"
-            Start-Process -FilePath $exePath -ArgumentList "daemon" -WindowStyle Hidden -RedirectStandardError $daemonLog | Out-Null
-            Write-Host "Cairn daemon started (hidden)."
-        } catch {
-            Write-Host "could not start the daemon: $($_.Exception.Message) -- the tray restarts it at next login, or run 'cairn daemon'"
-        }
-    }
-    Write-Host "Dashboard: http://127.0.0.1:17778  (open it in your browser)"
 }
 
 # ---- 7. Done ----------------------------------------------------------------------

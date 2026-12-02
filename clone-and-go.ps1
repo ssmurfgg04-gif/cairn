@@ -51,6 +51,14 @@ if (Test-Path (Join-Path $RepoDir ".git")) {
     Push-Location $RepoDir
     try {
         git fetch origin --quiet
+        if ($LASTEXITCODE -ne 0) { Fail "git fetch failed - check your connection" }
+        # local edits are never thrown away silently: park them in a stash
+        # the user can bring back with `git stash pop`
+        $dirty = git status --porcelain
+        if ($dirty) {
+            git stash push --include-untracked --quiet -m "clone-and-go autostash $(Get-Date -Format s)"
+            Write-Host "your local changes were saved with 'git stash' (bring them back: git -C $RepoDir stash pop)" -ForegroundColor Yellow
+        }
         # divergent local history cannot fast-forward: realign to origin
         # (the retro's `809d17c..8a48ba7 57e6c27..15ac76d` shape)
         git reset --hard origin/main --quiet
@@ -70,8 +78,8 @@ $InstallPs1 = Join-Path $RepoDir "install.ps1"
 
 # ---- 2. Prefer the published release; build locally as the fallback ----
 # The release path needs no toolchain and takes ~1 min. The local build
-# needs rustup + ~10 min (the retro's 9m16s release build) and only wins
-# when the checkout carries uncommitted changes.
+# needs rustup + ~10 min (the retro's 9m16s release build); -ForceBuild
+# picks it when you are testing unreleased code.
 $useRelease = $false
 if (-not $ForceBuild) {
     try {
@@ -136,32 +144,28 @@ if (-not $useRelease) {
     if ($LASTEXITCODE -ne 0) { Fail "install.ps1 failed for the local build" }
 }
 
-# ---- 3. open the dashboard + the native window when present -----------
+# ---- 3. open Cairn ----------------------------------------------------
 if ($env:CAIRN_INSTALL_NO_LAUNCH -ne "1") {
-    $exePath = "$env:LOCALAPPDATA\Programs\cairn\cairn.exe"
-    # wait for the daemon's dashboard to answer before pointing a browser at it
-    $deadline = (Get-Date).AddSeconds(30)
-    $up = $false
-    while ((Get-Date) -lt $deadline) {
-        try {
-            $resp = Invoke-WebRequest -Uri "http://127.0.0.1:17778" -UseBasicParsing -TimeoutSec 2
-            if ($resp.StatusCode -eq 200) { $up = $true; break }
-        } catch { Start-Sleep -Milliseconds 800 }
-    }
-    if ($up) {
-        Start-Process "http://127.0.0.1:17778"
-        Write-Host "dashboard open in your browser: http://127.0.0.1:17778"
-    } else {
-        Write-Host "dashboard not answering yet - open http://127.0.0.1:17778 in a minute, or run 'cairn daemon'"
-    }
-    $appExe = "$env:LOCALAPPDATA\cairn\cairn-app.exe"
-    if (Test-Path $appExe) {
+    $appExe = @(
+        "$env:LOCALAPPDATA\Programs\cairn\cairn-app.exe",
+        "$env:LOCALAPPDATA\Cairn\cairn-app.exe"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($appExe) {
+        # the window starts the daemon itself and waits on a start screen
         Start-Process $appExe
-        Write-Host "cairn-app launched"
+        Write-Host "Cairn window launched"
+    } else {
+        # one command: daemon up (if needed) -> wait until it answers -> browser
+        $exePath = "$env:LOCALAPPDATA\Programs\cairn\cairn.exe"
+        & $exePath start
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "Cairn did not start - run 'cairn doctor' for the reason" -ForegroundColor Yellow
+        }
     }
 }
 
 Write-Host ""
 Write-Host "done - the tray icon (near the clock) supervises the daemon from every login."
 Write-Host "next: click 'Add to Workspace' on the dashboard and pick a project folder."
+Write-Host "any time later: just run  cairn  (starts it if needed and opens the console)"
 exit 0

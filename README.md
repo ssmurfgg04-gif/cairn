@@ -74,6 +74,13 @@ contract it shares with the scripted path is documented in
 [installer/windows/README.md](installer/windows/README.md). It is unsigned
 in this beta — SmartScreen's "More info → Run anyway" applies.
 
+**Starting Cairn (any OS):** just run `cairn`. It starts the background
+daemon if it is not already running (no terminal has to stay open), waits
+until it answers, and opens the console. `cairn stop` quits it. Scripts and
+installers use `cairn start --no-open [--json]`; if Cairn cannot start, the
+command says why (port taken by another program, or the tail of
+`~/.cairn/daemon.log`).
+
 **Windows (scripted):**
 
 ```powershell

@@ -18,6 +18,7 @@ mod proxy;
 mod review;
 mod search;
 mod service;
+mod start;
 mod state_records;
 mod stop;
 mod tlbranch;
@@ -39,12 +40,36 @@ pub struct Cli {
     #[arg(long, env = "CAIRN_HOME", global = true)]
     pub home: Option<String>,
 
+    /// With no subcommand, `cairn` does `cairn start`: bring the daemon up
+    /// (if needed) and open the console.
     #[command(subcommand)]
-    pub cmd: Cmd,
+    pub cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
 pub enum Cmd {
+    /// Start Cairn and open the console — the one command you need. Starts
+    /// the background daemon if it is not running (no terminal has to stay
+    /// open), waits until it answers, then opens the console in your
+    /// browser. Safe to run any number of times.
+    #[command(alias = "open", alias = "up")]
+    Start {
+        /// The daemon's dashboard address
+        #[arg(long, default_value = "127.0.0.1:17778")]
+        ui_addr: String,
+        /// The daemon's ctl address (used only when it has to be started)
+        #[arg(long, default_value = "127.0.0.1:17777")]
+        ctl_addr: String,
+        /// Do not open a browser (installers, tray, scripts)
+        #[arg(long)]
+        no_open: bool,
+        /// Seconds to wait for the daemon to answer
+        #[arg(long, default_value_t = 45)]
+        wait: u64,
+        /// Machine-readable result
+        #[arg(long)]
+        json: bool,
+    },
     /// Enroll this device (token stored in OS keychain)
     Login {
         /// Server address (host:port)
@@ -829,7 +854,7 @@ fn main() -> anyhow::Result<()> {
             // could match a dashboard "ref" against. Daemon/server default to
             // `warn`; one-shot CLI commands stay quiet. RUST_LOG still wins.
             let default_level = match cli.cmd {
-                Cmd::Daemon { .. } | Cmd::Server { .. } => "warn",
+                Some(Cmd::Daemon { .. } | Cmd::Server { .. }) => "warn",
                 _ => "error",
             };
             // an exported-but-empty RUST_LOG counts as unset
@@ -884,7 +909,32 @@ fn default_home() -> String {
 }
 
 async fn run(cli: Cli, home: std::path::PathBuf) -> anyhow::Result<()> {
-    match cli.cmd {
+    let cmd = cli.cmd.unwrap_or(Cmd::Start {
+        ui_addr: "127.0.0.1:17778".into(),
+        ctl_addr: "127.0.0.1:17777".into(),
+        no_open: false,
+        wait: 45,
+        json: false,
+    });
+    match cmd {
+        Cmd::Start {
+            ui_addr,
+            ctl_addr,
+            no_open,
+            wait,
+            json,
+        } => tokio::task::spawn_blocking(move || {
+            crate::start::run(crate::start::StartOpts {
+                home,
+                ctl_addr,
+                ui_addr,
+                open: !no_open,
+                wait: std::time::Duration::from_secs(wait),
+                json,
+            })
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("start task failed: {e}"))?,
         Cmd::Server {
             data_dir,
             grpc_addr,
