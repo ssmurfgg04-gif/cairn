@@ -454,7 +454,32 @@ pub async fn resolve_download(
 /// the kernel arbitrates), looping past 100 without a rename cap (bounded
 /// at 10 000 for sanity: every iteration is one O(1) create attempt, and a
 /// project with 10 000 same-named copies has bigger problems).
+/// RBAC for dashboard mutations that have no ctl twin (ADR-0030: every
+/// mutation funnels through `rbac_guard`). Returns the error JSON to send
+/// back when the acting device lacks `perm` on `project`.
+async fn guard(
+    state: &Arc<DaemonState>,
+    project: &str,
+    perm: cairn_core::rbac::Permission,
+    action: &str,
+) -> Option<Json> {
+    match crate::daemon::rbac_guard(state, project, None, perm, action).await {
+        Ok(_) => None,
+        Err(s) => Some(json!({"ok": false, "code": "FORBIDDEN", "error": s.message()})),
+    }
+}
+
 pub async fn file_duplicate(state: &Arc<DaemonState>, project: &str, path: &str) -> Json {
+    if let Some(e) = guard(
+        state,
+        project,
+        cairn_core::rbac::Permission::WriteFiles,
+        "dash/file-duplicate",
+    )
+    .await
+    {
+        return e;
+    }
     let Some(root) = state.projects.project_root(project).await else {
         return json!({"ok": false, "error": "project not attached"});
     };
@@ -1136,6 +1161,16 @@ pub async fn compress(
     if project.is_empty() || media.is_empty() {
         return json!({"ok": false, "error": "project_id, media required"});
     }
+    if let Some(e) = guard(
+        state,
+        project,
+        cairn_core::rbac::Permission::WriteFiles,
+        "dash/compress",
+    )
+    .await
+    {
+        return e;
+    }
     let Some(root) = state.projects.project_root(project).await else {
         return json!({"ok": false, "error": "project not attached"});
     };
@@ -1233,6 +1268,16 @@ pub async fn compress(
 pub async fn merge_offer_accept(state: &Arc<DaemonState>, project: &str, path: &str) -> Json {
     if project.is_empty() || path.is_empty() {
         return json!({"ok": false, "error": "project_id, path required"});
+    }
+    if let Some(e) = guard(
+        state,
+        project,
+        cairn_core::rbac::Permission::EditTimeline,
+        "dash/merge-accept",
+    )
+    .await
+    {
+        return e;
     }
     let outcome = state
         .projects

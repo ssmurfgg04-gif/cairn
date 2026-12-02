@@ -164,13 +164,27 @@ fn main() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            if !console_up() {
-                // best effort; the start screen keeps waiting either way and
-                // says so plainly if the daemon never answers
-                std::thread::spawn(|| {
-                    let _ = spawn_daemon();
-                });
-            }
+            // Start-up supervision: until the console has answered once,
+            // keep (re)launching the daemon with backoff. One shot was not
+            // enough — a daemon that lost a race, crashed on a locked file
+            // or started before the installer finished left the window on
+            // "Cairn isn't starting" forever, and "Try again" only reloaded
+            // the page. Once the console has been up, this stops: after
+            // that, "Quit Cairn" must stay quit.
+            std::thread::spawn(|| {
+                const GAPS: [u64; 5] = [0, 6, 12, 30, 60];
+                let mut attempts = 0usize;
+                let mut last: Option<std::time::Instant> = None;
+                while !console_up() {
+                    let gap = Duration::from_secs(GAPS[attempts.min(GAPS.len() - 1)]);
+                    if last.is_none_or(|t| t.elapsed() >= gap) {
+                        let _ = spawn_daemon();
+                        attempts += 1;
+                        last = Some(std::time::Instant::now());
+                    }
+                    std::thread::sleep(Duration::from_millis(1000));
+                }
+            });
             let handle = app.handle().clone();
             WebviewWindowBuilder::new(app, "console", WebviewUrl::App("index.html".into()))
                 .title("Cairn")

@@ -704,6 +704,23 @@ pub async fn run(
             // home path; do not clobber it)
             return Ok(());
         }
+        // the dashboard port is a separate bind: a cairn console there means
+        // another daemon owns this machine (exit 0); anything else there
+        // would make us crash halfway up, so say so plainly instead
+        let ui = ui_addr.clone();
+        match tokio::task::spawn_blocking(move || crate::start::probe(&ui))
+            .await
+            .unwrap_or(crate::start::Probe::Down)
+        {
+            crate::start::Probe::Cairn => {
+                tracing::info!(ui_addr = %ui_addr, "a cairn console already answers here — exiting 0");
+                return Ok(());
+            }
+            crate::start::Probe::Foreign => anyhow::bail!(
+                "port {ui_addr} is in use by another program; close it or pass --ui-addr"
+            ),
+            crate::start::Probe::Down => {}
+        }
     }
     let state = Arc::new(DaemonState::new(home));
     // persist the ctl endpoint so CLI status/attach in THIS home find the right daemon
@@ -788,7 +805,7 @@ pub async fn run(
         .add_service(presence_svc)
         .serve(ctl_addr.parse()?);
 
-    let ui = crate::dashboard::serve(ui_addr, Arc::clone(&state));
+    let ui = crate::dashboard::serve(ui_addr.clone(), Arc::clone(&state));
 
     // client review portal (ADR-0020): token-gated routes only, OFF by
     // default. Runs detached: a portal failure must not take the sync
@@ -807,9 +824,24 @@ pub async fn run(
     }
 
     // The daemon is safe to kill -9 at any point (I2): nothing here owns uncommitted state.
+    let ui_probe_addr = ui_addr.clone();
+    // Lost the startup race (two launchers probed "free" at the same
+    // instant, the other one bound first): the survivor is the daemon,
+    // so this one exits 0 instead of logging a scary bind error.
+    let lost_race = |e: &dyn std::fmt::Display| {
+        let msg = e.to_string().to_ascii_lowercase();
+        (msg.contains("in use") || msg.contains("10048") || msg.contains("address"))
+            && crate::start::probe(&ui_probe_addr) == crate::start::Probe::Cairn
+    };
     tokio::select! {
-        r = ctl => r?,
-        r = ui => r?,
+        r = ctl => if let Err(e) = r {
+            if lost_race(&e) { tracing::info!("another daemon won the startup race — exiting 0"); return Ok(()); }
+            return Err(anyhow::anyhow!("ctl server on {ctl_addr} failed: {e}"));
+        },
+        r = ui => if let Err(e) = r {
+            if lost_race(&e) { tracing::info!("another daemon won the startup race — exiting 0"); return Ok(()); }
+            return Err(e.context(format!("dashboard on {ui_addr} failed")));
+        },
         _ = tokio::signal::ctrl_c() => {
             tracing::info!("daemon: ctrl-c, exiting cleanly (all acked state already durable)");
         }
